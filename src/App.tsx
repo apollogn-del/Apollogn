@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Heart, BookOpen, Sparkles, MessageCircle, ArrowRight, User as UserIcon, LogOut, Mail, Lock, UserPlus, Users, Home, Search, Send, Quote, ChevronDown, ChevronUp, Camera, Eye, EyeOff, AlertCircle, HelpCircle, MessageSquare, Bookmark, Share2, Settings, X, Plus, Crown, Bell, Clock } from 'lucide-react';
-import { Verse, HealingJourney, AIChatMessage, User, Prayer, CommunityPost, ThemedVerse, Comment, QuizQuestion, FavoriteVerse, JourneyProgress, Devotional, UserDevotional, BibleStudyGroup, FavoriteDevotional, BibleStudyLesson, WordOfTheDay, DirectMessage, Conversation } from './types';
+import { Verse, HealingJourney, AIChatMessage, User, Prayer, CommunityPost, ThemedVerse, Comment, QuizQuestion, FavoriteVerse, JourneyProgress, Devotional, UserDevotional, BibleStudyGroup, FavoriteDevotional, BibleStudyLesson, WordOfTheDay, DirectMessage, Conversation, AppNotification } from './types';
 import { getDailyVerse, getCounselingResponse, getVersesByTheme } from './services/geminiService';
 import { AdminDashboard } from './components/AdminDashboard';
 import Markdown from 'react-markdown';
@@ -356,6 +356,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = React.useState(false);
   const [showPassword, setShowPassword] = React.useState(false);
   const [wordOfTheDay, setWordOfTheDay] = React.useState<WordOfTheDay | null>(null);
+  const [dailyPrayer, setDailyPrayer] = React.useState<{ title: string; reflection: string; verse: Verse } | null>(null);
   const [amenClicked, setAmenClicked] = React.useState(false);
   const [isAuthChecking, setIsAuthChecking] = React.useState(true);
   const [showFaithModal, setShowFaithModal] = React.useState(false);
@@ -367,7 +368,7 @@ export default function App() {
   const [communitySort, setCommunitySort] = React.useState<'recent' | 'popular'>('recent');
   const [newContent, setNewContent] = React.useState('');
   const [newPrayerContent, setNewPrayerContent] = React.useState('');
-  const [themes, setThemes] = React.useState<string[]>(['Gratidão', 'Ansiedade', 'Fé', 'Cura', 'Esperança', 'Perdão', 'Autoestima', 'Luto', 'Medo', 'Paz', 'Amor']);
+  const [themes, setThemes] = React.useState<string[]>(['Gratidão', 'Amor', 'Fé', 'Esperança', 'Perdão', 'Autoestima', 'Luto', 'Paz', 'Fortaleza', 'Ansiedade', 'Cura', 'Medo']);
   const [selectedTheme, setSelectedTheme] = React.useState<string | null>('Ansiedade');
   const [themeVerses, setThemeVerses] = React.useState<Verse[]>([]);
   const [themeLoading, setThemeLoading] = React.useState(false);
@@ -418,6 +419,9 @@ export default function App() {
   const [copiedId, setCopiedId] = React.useState<number | null>(null);
   const [isAddingManual, setIsAddingManual] = React.useState(false);
   const [checkoutLoading, setCheckoutLoading] = React.useState(false);
+  const [notifications, setNotifications] = React.useState<AppNotification[]>([]);
+  const [showNotifications, setShowNotifications] = React.useState(false);
+  const [replyingTo, setReplyingTo] = React.useState<{ postId: number, commentId: number, userName: string } | null>(null);
 
   const chatEndRef = React.useRef<HTMLDivElement>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -481,6 +485,23 @@ export default function App() {
             localStorage.setItem('word_of_the_day_date', today);
           } catch (error) {
             console.error('Erro ao buscar palavra do dia:', error);
+          }
+        }
+
+        // Daily Prayer Logic
+        const cachedPrayer = localStorage.getItem('daily_prayer');
+        const cachedPrayerDate = localStorage.getItem('daily_prayer_date');
+        if (cachedPrayer && cachedPrayerDate === today) {
+          setDailyPrayer(JSON.parse(cachedPrayer));
+        } else {
+          try {
+            const { getDailyPrayer } = await import('./services/geminiService');
+            const p = await getDailyPrayer();
+            setDailyPrayer(p);
+            localStorage.setItem('daily_prayer', JSON.stringify(p));
+            localStorage.setItem('daily_prayer_date', today);
+          } catch (error) {
+            console.error('Erro ao buscar oração do dia:', error);
           }
         }
 
@@ -679,6 +700,37 @@ export default function App() {
     }
   };
 
+  const fetchNotifications = async () => {
+    if (!user) return;
+    try {
+      const res = await fetch('/api/notifications');
+      if (res.ok) {
+        const data = await res.json();
+        setNotifications(data);
+      }
+    } catch (error) {
+      console.error('Error fetching notifications:', error);
+    }
+  };
+
+  const markNotificationAsRead = async (id: number) => {
+    try {
+      await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+      setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
+    } catch (error) {
+      console.error('Error marking notification as read:', error);
+    }
+  };
+
+  const markAllNotificationsAsRead = async () => {
+    try {
+      await fetch('/api/notifications/read-all', { method: 'PATCH' });
+      setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
+    } catch (error) {
+      console.error('Error marking all notifications as read:', error);
+    }
+  };
+
   const toggleFavoriteDevotional = async (devotionalId: string) => {
     if (!user) return setAuthModal('login');
     try {
@@ -762,14 +814,16 @@ export default function App() {
     }
   };
 
-  // Polling for new messages
+  // Polling for new messages and notifications
   React.useEffect(() => {
     if (!user) return;
 
     fetchConversations();
+    fetchNotifications();
     
     const interval = setInterval(() => {
       fetchConversations();
+      fetchNotifications();
       if (activeConversation) {
         fetchDirectMessages(activeConversation.id);
       }
@@ -940,9 +994,13 @@ export default function App() {
     await fetch(`/api/community/${postId}/comments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ 
+        content,
+        parent_id: replyingTo?.postId === postId ? replyingTo.commentId : null
+      }),
     });
     setNewCommentContent(prev => ({ ...prev, [postId]: '' }));
+    setReplyingTo(null);
     fetchComments(postId);
   };
 
@@ -1769,17 +1827,111 @@ export default function App() {
         
         <div className="flex items-center gap-6">
           {user ? (
-            <div className="flex items-center gap-4 cursor-pointer" onClick={() => setActiveTab('profile')}>
-              <div className="hidden md:block text-right">
-                <p className="text-xs font-semibold text-primary-900">{user.name}</p>
-                <button onClick={(e) => { e.stopPropagation(); handleLogout(); }} className="text-[10px] uppercase tracking-tighter text-primary-500 hover:text-red-500 transition-colors">Sair</button>
+            <div className="flex items-center gap-4 md:gap-6">
+              {/* NotificaÃ§Ãµes */}
+              <div className="relative">
+                <button 
+                  onClick={() => setShowNotifications(!showNotifications)}
+                  className="p-2 text-primary-600 hover:bg-primary-100 rounded-full transition-all relative"
+                >
+                  <Bell className="w-5 h-5" />
+                  {notifications.filter(n => !n.is_read).length > 0 && (
+                    <span className="absolute top-1 right-1 w-4 h-4 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white">
+                      {notifications.filter(n => !n.is_read).length}
+                    </span>
+                  )}
+                </button>
+                
+                <AnimatePresence>
+                  {showNotifications && (
+                    <motion.div 
+                      initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                      className="absolute right-0 mt-4 w-80 bg-white rounded-[2rem] shadow-2xl border border-primary-100 overflow-hidden z-[100]"
+                    >
+                      <div className="p-5 border-b border-primary-100 flex justify-between items-center bg-primary-50/50">
+                        <h3 className="serif text-lg text-primary-900 font-semibold">Notificações</h3>
+                        <button 
+                          onClick={markAllNotificationsAsRead}
+                          className="text-[10px] uppercase tracking-widest font-bold text-primary-600 hover:text-primary-900 transition-colors"
+                        >
+                          Marcar todas
+                        </button>
+                      </div>
+                      <div className="max-h-[30rem] overflow-y-auto">
+                        {notifications.length > 0 ? (
+                          notifications.map(notification => (
+                            <div 
+                              key={notification.id}
+                              onClick={() => {
+                                markNotificationAsRead(notification.id);
+                                if (notification.link) {
+                                  if (notification.link.includes('community')) {
+                                    setActiveTab('community');
+                                    // Handle scroll to post logic could be added here or via state
+                                  } else if (notification.link.includes('messages')) {
+                                    setActiveTab('messages');
+                                  }
+                                  setShowNotifications(false);
+                                }
+                              }}
+                              className={cn(
+                                "p-5 border-b border-primary-50 flex gap-4 cursor-pointer hover:bg-primary-50 transition-all",
+                                !notification.is_read && "bg-primary-50/70"
+                              )}
+                            >
+                              <div className="w-10 h-10 rounded-full bg-primary-200 flex-shrink-0 border-2 border-white shadow-sm overflow-hidden">
+                                {notification.actor_photo ? (
+                                  <img src={notification.actor_photo} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-primary-600">
+                                    <UserIcon className="w-5 h-5" />
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex-1 space-y-1">
+                                <p className={cn(
+                                  "text-sm leading-snug",
+                                  !notification.is_read ? "text-primary-900 font-semibold" : "text-primary-600 font-medium"
+                                )}>
+                                  {notification.content}
+                                </p>
+                                <p className="text-[10px] text-primary-400 font-medium capitalize">
+                                  {formatDistanceToNow(new Date(notification.created_at), { addSuffix: true, locale: ptBR })}
+                                </p>
+                              </div>
+                              {!notification.is_read && (
+                                <div className="w-2 h-2 bg-primary-600 rounded-full mt-2 flex-shrink-0" />
+                              )}
+                            </div>
+                          ))
+                        ) : (
+                          <div className="p-10 text-center space-y-3">
+                            <div className="w-12 h-12 bg-primary-50 rounded-full flex items-center justify-center mx-auto">
+                              <Bell className="w-6 h-6 text-primary-300" />
+                            </div>
+                            <p className="text-sm text-primary-400 font-medium">Nenhuma notificação por enquanto</p>
+                          </div>
+                        )}
+                      </div>
+                    </motion.div>
+                   )}
+                </AnimatePresence>
               </div>
-              <div className="w-10 h-10 bg-primary-100 rounded-full flex items-center justify-center border border-primary-200 overflow-hidden">
-                {user.photo_url ? (
-                  <img src={user.photo_url} alt={user.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                ) : (
-                  <img src={`https://picsum.photos/seed/${user.email}/100/100`} alt={user.name} className="w-full h-full object-cover opacity-80" referrerPolicy="no-referrer" />
-                )}
+
+              <div className="flex items-center gap-4 cursor-pointer group" onClick={() => setActiveTab('profile')}>
+                <div className="hidden md:block text-right">
+                  <p className="text-xs font-bold text-primary-900 group-hover:text-primary-600 transition-colors">{user.name}</p>
+                  <button onClick={(e) => { e.stopPropagation(); handleLogout(); }} className="text-[10px] uppercase tracking-widest font-black text-primary-400 hover:text-red-500 transition-colors">Sair</button>
+                </div>
+                <div className="w-10 h-10 bg-primary-100 rounded-full flex items-center justify-center border-2 border-primary-200 overflow-hidden shadow-sm group-hover:border-primary-400 transition-all">
+                  {user.photo_url ? (
+                    <img src={user.photo_url} alt={user.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    <img src={`https://picsum.photos/seed/${user.email}/100/100`} alt={user.name} className="w-full h-full object-cover opacity-80" referrerPolicy="no-referrer" />
+                  )}
+                </div>
               </div>
             </div>
           ) : (
@@ -2006,6 +2158,54 @@ export default function App() {
                           </div>
                         </div>
                       </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Oração do Dia Section */}
+                <section className="bg-gradient-to-br from-rose-50 to-white rounded-[3rem] border border-rose-100 shadow-xl shadow-rose-900/5 overflow-hidden relative">
+                  <div className="p-10 md:p-16 space-y-10">
+                    <div className="flex items-center gap-4">
+                      <div className="w-12 h-12 rounded-2xl bg-rose-100 flex items-center justify-center text-rose-600">
+                        <Heart className="w-6 h-6 fill-rose-600" />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[10px] uppercase tracking-[0.3em] text-rose-400 font-bold">Oração do Dia</span>
+                        <h2 className="serif text-3xl md:text-4xl text-primary-900 tracking-tight leading-tight">
+                          {dailyPrayer?.title || 'Preparando sua oração...'}
+                        </h2>
+                      </div>
+                    </div>
+
+                    <div className="space-y-8">
+                      <div className="prose prose-primary max-w-none">
+                        <div className="text-primary-700 text-lg leading-relaxed space-y-4 italic font-medium">
+                          {dailyPrayer?.reflection.split('\n').map((p, i) => (
+                            <p key={i}>{p}</p>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="bg-white/80 backdrop-blur-sm rounded-[2rem] p-8 border border-rose-100 relative group/prayer">
+                        <div className="relative space-y-4">
+                          <p className="serif text-xl text-primary-900 leading-relaxed italic">
+                            "{dailyPrayer?.verse.text}"
+                          </p>
+                          <p className="text-rose-500 font-bold tracking-wide">— {dailyPrayer?.verse.reference}</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-6 border-t border-rose-100 flex justify-center">
+                      <button 
+                        onClick={() => {
+                          if (dailyPrayer?.verse) toggleFavorite(dailyPrayer.verse);
+                        }}
+                        className="flex items-center gap-2 text-rose-600 hover:text-rose-700 font-bold text-sm uppercase tracking-widest transition-all hover:scale-105"
+                      >
+                        <Bookmark className="w-4 h-4" />
+                        Guardar no Coração
+                      </button>
                     </div>
                   </div>
                 </section>
@@ -2802,38 +3002,74 @@ export default function App() {
                             className="overflow-hidden"
                           >
                             <div className="mt-4 space-y-4 pl-4 border-l-2 border-primary-100">
-                              {user ? (
-                                <form onSubmit={(e) => handlePostComment(e, post.id)} className="flex gap-2 mb-4">
-                                  <input 
-                                    type="text"
-                                    value={newCommentContent[post.id] || ''}
-                                    onChange={(e) => setNewCommentContent(prev => ({ ...prev, [post.id]: e.target.value }))}
-                                    placeholder="Escreva um comentário..."
-                                    className="flex-1 bg-primary-50 border-none rounded-full px-4 py-2 text-xs focus:ring-2 focus:ring-primary-200 outline-none"
-                                  />
-                                  <button 
-                                    type="submit"
-                                    disabled={!newCommentContent[post.id]?.trim()}
-                                    className="bg-primary-900 text-white p-2 rounded-full hover:bg-primary-800 transition-colors disabled:opacity-50"
-                                  >
-                                    <Send className="w-3 h-3" />
-                                  </button>
-                                </form>
-                              ) : (
-                                <p className="text-[10px] text-primary-400 italic mb-4">Faça login para comentar.</p>
-                              )}
-
-                              {commentsData[post.id]?.map((comment) => (
-                                <div key={comment.id} className="space-y-1">
-                                  <div className="flex justify-between items-center">
-                                    <span className="text-xs font-bold text-primary-900">{comment.user_name}</span>
-                                    <span className="text-[10px] text-primary-400">
-                                      {formatDistanceToNow(new Date(comment.created_at), { addSuffix: true, locale: ptBR })}
-                                    </span>
+                              {commentsData[post.id]?.filter(c => !c.parent_id).map((comment) => (
+                                <div key={comment.id} className="space-y-2">
+                                  <div className="bg-primary-50/50 px-4 py-3 rounded-2xl space-y-1">
+                                    <div className="flex justify-between items-center">
+                                      <span className="text-xs font-bold text-primary-900">{comment.user_name}</span>
+                                      <span className="text-[10px] text-primary-400">
+                                        {formatDistanceToNow(new Date(comment.created_at), { addSuffix: true, locale: ptBR })}
+                                      </span>
+                                    </div>
+                                    <p className="text-sm text-primary-700">{comment.content}</p>
+                                    {user && (
+                                      <button 
+                                        onClick={() => setReplyingTo({ postId: post.id, commentId: comment.id, userName: comment.user_name })}
+                                        className="text-[10px] uppercase font-bold text-primary-400 hover:text-primary-600 transition-colors"
+                                      >
+                                        Responder
+                                      </button>
+                                    )}
                                   </div>
-                                  <p className="text-sm text-primary-700">{comment.content}</p>
+
+                                  {/* Respostas */}
+                                  <div className="ml-6 space-y-2">
+                                    {commentsData[post.id]?.filter(r => r.parent_id === comment.id).map((reply) => (
+                                      <div key={reply.id} className="bg-white border border-primary-50 px-4 py-3 rounded-2xl space-y-1 shadow-sm">
+                                        <div className="flex justify-between items-center">
+                                          <span className="text-xs font-bold text-primary-900">{reply.user_name}</span>
+                                          <span className="text-[10px] text-primary-400">
+                                            {formatDistanceToNow(new Date(reply.created_at), { addSuffix: true, locale: ptBR })}
+                                          </span>
+                                        </div>
+                                        <p className="text-sm text-primary-700">{reply.content}</p>
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
                               ))}
+
+                              {user ? (
+                                <div className="mt-6 space-y-2">
+                                  {replyingTo?.postId === post.id && (
+                                    <div className="flex items-center justify-between px-4 py-2 bg-primary-100 rounded-t-2xl text-[10px] font-bold text-primary-600">
+                                      <span>Respondendo a {replyingTo.userName}</span>
+                                      <button onClick={() => setReplyingTo(null)} className="hover:text-red-500 transition-colors">Cancelar</button>
+                                    </div>
+                                  )}
+                                  <form onSubmit={(e) => handlePostComment(e, post.id)} className="flex gap-2">
+                                    <input 
+                                      type="text"
+                                      value={newCommentContent[post.id] || ''}
+                                      onChange={(e) => setNewCommentContent(prev => ({ ...prev, [post.id]: e.target.value }))}
+                                      placeholder={replyingTo?.postId === post.id ? `Responder a ${replyingTo.userName}...` : "Escreva um comentário..."}
+                                      className={cn(
+                                        "flex-1 bg-primary-50 border-none px-4 py-3 text-xs focus:ring-2 focus:ring-primary-200 outline-none transition-all",
+                                        replyingTo?.postId === post.id ? "rounded-b-2xl" : "rounded-full"
+                                      )}
+                                    />
+                                    <button 
+                                      type="submit"
+                                      disabled={!newCommentContent[post.id]?.trim()}
+                                      className="bg-primary-900 text-white p-3 rounded-full hover:bg-primary-800 transition-all disabled:opacity-50"
+                                    >
+                                      <Send className="w-4 h-4" />
+                                    </button>
+                                  </form>
+                                </div>
+                              ) : (
+                                <p className="text-[10px] text-primary-400 italic mt-4">Faça login para comentar.</p>
+                              )}
                             </div>
                           </motion.div>
                         )}

@@ -88,6 +88,36 @@ export async function getVersesByTheme(theme: string) {
   }
 }
 
+export async function getDailyPrayer() {
+  const today = new Date().toLocaleDateString('en-CA');
+  const seed = parseInt(today.replace(/-/g, '')) + 100; // Distinct seed
+
+  const response = await ai.models.generateContent({
+    model: "gemini-3-flash-preview",
+    contents: `Gere uma "Oração do Dia" inspiradora para mulheres cristãs. 
+    A resposta deve ser um JSON com os campos: 
+    "title" (um título focado em oração/encorajamento), 
+    "reflection" (uma pequena reflexão ou oração guiada de 2 parágrafos), 
+    "verse" (um objeto com "text" e "reference" que serve de base).`,
+    config: {
+      responseMimeType: "application/json",
+      seed: seed,
+      temperature: 0.8,
+    }
+  });
+
+  try {
+    const data = JSON.parse(response.text || "{}");
+    return data as { title: string; reflection: string; verse: Verse };
+  } catch (e) {
+    return {
+      title: "Uma Oração por Paz",
+      reflection: "Senhor, hoje entrego minha ansiedade em Teus pés. Que Tua paz, que excede todo o entendimento, guarde meu coração e minha mente. Ajuda-me a confiar que estás no controle de todas as coisas e que Teu cuidado por mim é constante.",
+      verse: { text: "Não andem ansiosos por coisa alguma, mas em tudo, pela oração e súplicas, e com ação de graças, apresentem seus pedidos a Deus.", reference: "Filipenses 4:6" }
+    };
+  }
+}
+
 export async function getPersonalizedAdvice(goals: string) {
   const response = await ai.models.generateContent({
     model: "gemini-3-flash-preview",

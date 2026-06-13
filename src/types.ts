@@ -39,6 +39,7 @@ export interface Comment {
   user_name: string;
   content: string;
   created_at: string;
+  parent_id?: number | null;
 }
 
 export interface ThemedVerse {
@@ -175,4 +176,16 @@ export interface WordOfTheDay {
   title: string;
   content: string;
   verse: Verse;
+}
+
+export interface AppNotification {
+  id: number;
+  user_id: number;
+  type: 'comment' | 'reply' | 'system';
+  content: string;
+  link?: string;
+  is_read: boolean;
+  created_at: string;
+  actor_name?: string;
+  actor_photo?: string;
 }

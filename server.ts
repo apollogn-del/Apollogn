@@ -145,6 +145,18 @@ db.exec(`
     FOREIGN KEY(sender_id) REFERENCES users(id),
     FOREIGN KEY(receiver_id) REFERENCES users(id)
   );
+  CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    type TEXT,
+    content TEXT,
+    link TEXT,
+    is_read BOOLEAN DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    actor_id INTEGER,
+    FOREIGN KEY(user_id) REFERENCES users(id),
+    FOREIGN KEY(actor_id) REFERENCES users(id)
+  );
 `);
 
 try {
@@ -190,6 +202,10 @@ try {
 // Migration: Ensure ApolloGN@gmail.com is an admin
 try {
   db.prepare("UPDATE users SET role = 'admin' WHERE email = ?").run('ApolloGN@gmail.com');
+} catch (e) {}
+
+try {
+  db.prepare("ALTER TABLE comments ADD COLUMN parent_id INTEGER").run();
 } catch (e) {}
 
 // Initial data for Bible Study Groups
@@ -905,12 +921,72 @@ async function startServer() {
     res.json(comments);
   });
 
+  // Notification Routes
+  app.get("/api/notifications", (req, res) => {
+    const user = (req.session as any).user;
+    if (!user) return res.status(401).json({ error: "Não autorizado" });
+    
+    const notifications = db.prepare(`
+      SELECT n.*, u.name as actor_name, u.photo_url as actor_photo
+      FROM notifications n
+      LEFT JOIN users u ON n.actor_id = u.id
+      WHERE n.user_id = ?
+      ORDER BY n.created_at DESC
+      LIMIT 50
+    `).all(user.id);
+    
+    res.json(notifications);
+  });
+
+  app.patch("/api/notifications/:id/read", (req, res) => {
+    const user = (req.session as any).user;
+    if (!user) return res.status(401).json({ error: "Não autorizado" });
+    
+    db.prepare("UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?").run(req.params.id, user.id);
+    res.json({ success: true });
+  });
+
+  app.patch("/api/notifications/read-all", (req, res) => {
+    const user = (req.session as any).user;
+    if (!user) return res.status(401).json({ error: "Não autorizado" });
+    
+    db.prepare("UPDATE notifications SET is_read = 1 WHERE user_id = ?").run(user.id);
+    res.json({ success: true });
+  });
+
   app.post("/api/community/:postId/comments", (req, res) => {
     const user = (req.session as any).user;
     if (!user) return res.status(401).json({ error: "Não autorizado" });
-    const { content } = req.body;
-    db.prepare("INSERT INTO comments (post_id, user_id, user_name, content) VALUES (?, ?, ?, ?)").run(req.params.postId, user.id, user.name, content);
-    res.json({ success: true });
+    const { content, parent_id } = req.body;
+    const postId = req.params.postId;
+
+    try {
+      const result = db.prepare("INSERT INTO comments (post_id, user_id, user_name, content, parent_id) VALUES (?, ?, ?, ?, ?)").run(postId, user.id, user.name, content, parent_id || null);
+      
+      // Create Notification for Post Owner
+      const post = db.prepare("SELECT user_id FROM community_posts WHERE id = ?").get(postId) as any;
+      if (post && post.user_id !== user.id) {
+        db.prepare(`
+          INSERT INTO notifications (user_id, type, content, link, actor_id)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(post.user_id, 'comment', `${user.name} comentou na sua postagem`, `/community?post=${postId}`, user.id);
+      }
+      
+      // Create Notification for Parent Comment Owner (if reply)
+      if (parent_id) {
+          const parentComment = db.prepare("SELECT user_id FROM comments WHERE id = ?").get(parent_id) as any;
+          if (parentComment && parentComment.user_id !== user.id && parentComment.user_id !== post.user_id) {
+              db.prepare(`
+                  INSERT INTO notifications (user_id, type, content, link, actor_id)
+                  VALUES (?, ?, ?, ?, ?)
+              `).run(parentComment.user_id, 'reply', `${user.name} respondeu ao seu comentário`, `/community?post=${postId}`, user.id);
+          }
+      }
+
+      res.json({ success: true, id: result.lastInsertRowid });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
   });
 
   app.get("/api/groups", (req, res) => {
